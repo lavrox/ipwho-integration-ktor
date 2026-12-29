@@ -1,5 +1,5 @@
 pluginManagement {
-    val kotlinVersion: String by settings
+    val kotlinVersion = providers.gradleProperty("kotlinVersion").get()
     plugins {
         kotlin("jvm") version kotlinVersion
     }
