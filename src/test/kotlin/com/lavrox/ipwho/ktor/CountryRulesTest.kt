@@ -160,6 +160,31 @@ class CountryRulesTest {
     }
 
     @Test
+    fun `a nested rule stays on its own branch`() {
+        serve(app {
+            routing {
+                route("/a") {
+                    install(CountryRules) { block("AQ") }
+                    route("/x") {
+                        install(CountryRules) { block("DE") }
+                        page("")
+                    }
+                }
+                route("/b") {
+                    install(CountryRules) { block("AQ") }
+                    route("/x") {
+                        install(CountryRules) { block("AQ") }
+                        page("")
+                    }
+                }
+            }
+        }) {
+            assertEquals(403, get(DE, "/a/x").statusCode())
+            assertEquals(200, get(DE, "/b/x").statusCode())
+        }
+    }
+
+    @Test
     fun `rules hold for every spelling Ktor routes to the same handler`() {
         val runs = AtomicInteger()
         serve(app {

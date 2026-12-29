@@ -9,6 +9,7 @@ import io.ktor.server.plugins.forwardedheaders.XForwardedHeaders
 import io.ktor.server.response.respondText
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -98,7 +99,11 @@ class Server(val port: Int) {
         val response = get(ip, path)
         check(response.statusCode() == 200) { "HTTP ${response.statusCode()} for $path" }
         return Json.parseToJsonElement(response.body()).jsonObject.mapValues { (_, value) ->
-            (value as? JsonPrimitive)?.let { if (it.toString() == "null") null else it.content } ?: value.toString()
+            when (value) {
+                is JsonNull -> null
+                is JsonPrimitive -> value.content
+                else -> value.toString()
+            }
         }
     }
 }

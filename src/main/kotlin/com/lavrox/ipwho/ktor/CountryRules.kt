@@ -10,11 +10,13 @@ import io.ktor.server.application.RouteScopedPlugin
 import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.isHandled
 import io.ktor.server.response.respondText
+import io.ktor.server.routing.RouteSelector
 import io.ktor.server.routing.RoutingNode
 import io.ktor.server.routing.RoutingPipelineCall
 import io.ktor.util.AttributeKey
 import io.ktor.util.pipeline.PipelineContext
 import io.ktor.util.pipeline.PipelinePhase
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** Settings for one [CountryRules] install. */
 public class CountryRulesConfig {
@@ -91,7 +93,15 @@ internal class CountryRule(
     }
 }
 
-private val RuleKey = AttributeKey<CountryRule>("IPWhoCountryRule")
+// A route install is given a stand-in for its node (same parent and selector), and
+// not every Ktor version copies its attributes to the real one, so each rule is
+// noted here with that pair.
+private class Installed(val parent: RoutingNode?, val selector: RouteSelector, val rule: CountryRule) {
+    fun isOn(node: RoutingNode): Boolean =
+        node.parent === parent && (parent == null || node.selector == selector)
+}
+
+private val InstalledKey = AttributeKey<CopyOnWriteArrayList<Installed>>("IPWhoCountryRules")
 
 // After Plugins, where the lookup runs whatever the install order, and before
 // Validators, where authentication runs.
@@ -115,7 +125,10 @@ public val CountryRules: RouteScopedPlugin<CountryRulesConfig> =
     createRouteScopedPlugin("IPWhoCountryRules", ::CountryRulesConfig) {
         val own = pluginConfig.toRule()
         val installedOn = route
-        installedOn?.attributes?.put(RuleKey, own)
+        val installed = application.attributes.computeIfAbsent(InstalledKey) { CopyOnWriteArrayList() }
+        if (installedOn != null) {
+            installed.add(Installed(installedOn.parent, installedOn.selector, own))
+        }
 
         on(CountryGate) {
             if (context.isHandled) return@on
@@ -124,9 +137,9 @@ public val CountryRules: RouteScopedPlugin<CountryRulesConfig> =
             // checks the rules of the routes above it.
             val routed: RoutingNode? = if (installedOn == null) null else (context as? RoutingPipelineCall)?.route
             val rules = generateSequence(routed) { it.parent }
-                .mapNotNull { it.attributes.getOrNull(RuleKey) }
                 .toList()
-                .asReversed()
+                .asReversed() // outer rules first
+                .flatMap { node -> installed.filter { it.isOn(node) }.map { it.rule } }
                 .ifEmpty { listOf(own) }
             val rule = rules.firstOrNull { it.refuses(info.countryCode) } ?: return@on
 
