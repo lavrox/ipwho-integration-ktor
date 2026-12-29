@@ -1,0 +1,40 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - java: 17
+            kotlin: '2.3.21'
+            ktor: '3.5.4'
+          - java: 25
+            kotlin: '2.5.0'
+            ktor: '3.6.3'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: gradle
+      # Real Ktor apps on Netty against a stand-in API. No API key, no calls to ipwho.org.
+      - run: ./gradlew test -PkotlinVersion=${{ matrix.kotlin }} -PktorVersion=${{ matrix.ktor }}
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      # Publishes the jar locally, then builds and starts the example app against it.
+      - run: ./scripts/check-package.sh
