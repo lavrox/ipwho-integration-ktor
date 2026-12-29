@@ -211,6 +211,33 @@ class LookupTest {
     }
 
     @Test
+    fun `trustedProxies counts from the right of every header line`() {
+        fun module(proxies: Int): Application.() -> Unit = {
+            install(IPWho) {
+                apiKey = "k"
+                transport = FakeApi()
+                trustedProxies = proxies
+            }
+            routing { get("/") { call.show() } }
+        }
+        fun line(value: String) = listOf("X-Forwarded-For" to value)
+        serve(module(1)) {
+            assertEquals("91.0.0.1", info("8.8.4.4, 91.0.0.1")["ip"])
+            // A proxy that adds a line of its own, whatever the visitor put in the first.
+            for (forged in listOf("x", "10.0.0.1", "8.8.4.4")) {
+                assertContains(get(forged, headers = line("91.0.0.2")).body(), "\"ip\":\"91.0.0.2\"")
+            }
+            assertEquals("no_public_ip", info()["error"])
+        }
+        serve(module(2)) {
+            assertEquals("91.0.0.3", info("8.8.4.4, 91.0.0.3, 10.0.0.1")["ip"])
+            assertContains(get("8.8.4.4, 91.0.0.4", headers = line("10.0.0.1")).body(), "\"ip\":\"91.0.0.4\"")
+            // Fewer entries than proxies: nothing the visitor wrote is used.
+            assertEquals("no_public_ip", info("91.0.0.5")["error"])
+        }
+    }
+
+    @Test
     fun `skip makes no lookup`() {
         val api = FakeApi()
         serve(app(api) { skip { it.request.path() == "/health" } }) {
@@ -383,6 +410,7 @@ class LookupTest {
             "timeout" to { timeout = Duration.INFINITE },
             "cacheTtl" to { cacheTtl = (-1).seconds },
             "maxEntries" to { maxEntries = 0 },
+            "trustedProxies" to { trustedProxies = -1 },
         )
         for ((expected, mistake) in bad) {
             val error = runCatching {

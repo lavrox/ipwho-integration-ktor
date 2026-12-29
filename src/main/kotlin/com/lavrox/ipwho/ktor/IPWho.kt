@@ -28,6 +28,12 @@ public class IPWhoConfig {
     /** Most addresses kept in memory. */
     public var maxEntries: Int = 10_000
 
+    /**
+     * How many proxies you control stand in front of the app. Above 0, the visitor's address
+     * is taken that many places from the right of all the `X-Forwarded-For` lines.
+     */
+    public var trustedProxies: Int = 0
+
     /** What makes the HTTP call. [JdkIPWhoTransport] when null. */
     public var transport: IPWhoTransport? = null
 
@@ -35,7 +41,10 @@ public class IPWhoConfig {
     internal var skipRule: (suspend (ApplicationCall) -> Boolean)? = null
     internal var errorHandler: (suspend (IPWhoError) -> Unit)? = null
 
-    /** Where the visitor's address comes from. The default is `call.request.origin.remoteAddress`. */
+    /**
+     * Where the visitor's address comes from, instead of [trustedProxies]. With neither, it is
+     * `call.request.origin.remoteAddress`.
+     */
     public fun getIp(source: suspend (ApplicationCall) -> String?) {
         ipSource = source
     }
@@ -79,6 +88,8 @@ public val IPWho: ApplicationPlugin<IPWhoConfig> = createApplicationPlugin("IPWh
     val cacheTtl = pluginConfig.cacheTtl
     require(!cacheTtl.isNegative() && cacheTtl.isFinite()) { "ipwho: cacheTtl must be zero or more" }
     require(pluginConfig.maxEntries >= 1) { "ipwho: maxEntries must be at least 1" }
+    val trustedProxies = pluginConfig.trustedProxies
+    require(trustedProxies >= 0) { "ipwho: trustedProxies must be 0 or more" }
 
     val log = application.log
     val lookups = Lookups(
@@ -111,24 +122,38 @@ public val IPWho: ApplicationPlugin<IPWhoConfig> = createApplicationPlugin("IPWh
         return lines.first().holds() && !lines.last().holds()
     }
 
+    // Counted from the right of every line, so it makes no difference whether a proxy
+    // adds to the visitor's line or adds a line of its own.
+    fun behindProxies(call: ApplicationCall): String? {
+        val lines = call.request.headers.getAll(HttpHeaders.XForwardedFor)
+            ?: return call.request.local.remoteAddress
+        val entries = lines.flatMap { it.split(',') }
+        // Fewer entries than proxies: the request did not come the expected way.
+        return entries.getOrNull(entries.size - trustedProxies)
+    }
+
     onCall { call ->
         val info = if (skipRule?.invoke(call) == true) {
             unanswered(null, "skipped")
-        } else if (ipSource == null && fromUntrustedLine(call)) {
+        } else if (ipSource == null && trustedProxies == 0 && fromUntrustedLine(call)) {
             warnOnce(
                 warnedSplitHeader,
                 "X-Forwarded-For arrived on several lines and the address came from the first, which a " +
-                    "visitor can write, so it was not used. Make your proxy send one line, or use getIp.",
+                    "visitor can write, so it was not used. Set trustedProxies, or use getIp.",
             )
             unanswered(null, "no_public_ip")
         } else {
-            val source = if (ipSource != null) ipSource(call) else call.request.origin.remoteAddress
+            val source = when {
+                ipSource != null -> ipSource(call)
+                trustedProxies > 0 -> behindProxies(call)
+                else -> call.request.origin.remoteAddress
+            }
             val address = IpAddresses.publicAddress(source)
             if (address == null) {
                 // A forwarded request with no public address usually means a proxy setting
                 // is wrong, and then no visitor's country is ever known.
                 if (call.request.headers[HttpHeaders.XForwardedFor] != null) {
-                    warnOnce(warnedNoPublicIp, "no public address for a forwarded request. Check XForwardedHeaders or getIp.")
+                    warnOnce(warnedNoPublicIp, "no public address for a forwarded request. Check trustedProxies, XForwardedHeaders or getIp.")
                 }
                 unanswered(null, "no_public_ip")
             } else {

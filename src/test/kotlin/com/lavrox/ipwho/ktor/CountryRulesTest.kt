@@ -14,6 +14,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.IgnoreTrailingSlash
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
+import io.ktor.server.routing.header
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
@@ -156,6 +157,45 @@ class CountryRulesTest {
             for (path in listOf("/shop", "/shop/books", "/shop/books/1")) assertEquals(403, get(DE, path).statusCode(), path)
             assertEquals(200, get(DE, "/open").statusCode())
             assertEquals(0, runs.get())
+        }
+    }
+
+    @Test
+    fun `a path declared again shares the rule, unless another block is in between`() {
+        serve(app {
+            routing {
+                route("/shop") {
+                    install(CountryRules) { block("DE") }
+                    page("")
+                }
+                page("/shop/account")
+                route("/shop") { page("orders") }
+                header("X-Other", "1") { page("/shop/other") }
+            }
+        }) {
+            for (path in listOf("/shop", "/shop/account", "/shop/orders")) {
+                assertEquals(403, get(DE, path).statusCode(), path)
+            }
+            assertEquals(200, get(DE, "/shop/other", headers = listOf("X-Other" to "1")).statusCode())
+        }
+    }
+
+    @Test
+    fun `with trustedProxies a forged header line does not get past a rule`() {
+        serve({
+            lookupWith(FakeApi()) { trustedProxies = 1 }
+            routing {
+                route("/shop") {
+                    install(CountryRules) { block("DE") }
+                    page("")
+                }
+            }
+        }) {
+            // A proxy such as HAProxy adds its own line after the visitor's.
+            for (forged in listOf("x", "10.0.0.1", "8.8.8.8")) {
+                val response = get(forged, "/shop", headers = listOf("X-Forwarded-For" to DE))
+                assertEquals(403, response.statusCode(), forged)
+            }
         }
     }
 

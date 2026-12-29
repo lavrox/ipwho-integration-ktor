@@ -11,7 +11,6 @@ import io.ktor.server.application.Application
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
-import io.ktor.server.plugins.forwardedheaders.XForwardedHeaders
 import io.ktor.server.request.path
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
@@ -19,11 +18,8 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 
 fun Application.module() {
-    val proxies = System.getenv("TRUSTED_PROXIES")?.toInt() ?: 0
-    if (proxies > 0) {
-        install(XForwardedHeaders) { skipLastProxies(proxies - 1) }
-    }
     install(IPWho) {
+        trustedProxies = System.getenv("TRUSTED_PROXIES")?.toInt() ?: 0
         skip { it.request.path() == "/favicon.ico" }
     }
 

@@ -6,14 +6,21 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.net.http.HttpClient
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.concurrent.thread
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -70,6 +77,45 @@ class ClientTest {
             runBlocking { withTimeout(200) { JdkIPWhoTransport().get("$base/slow", emptyMap()) } }
         }
         assertTrue((System.nanoTime() - start) / 1_000_000 < 2_000)
+    }
+
+    @Test
+    fun `a cancelled call closes its connection, before and during the body`() {
+        for (headersSent in listOf(false, true)) {
+            ServerSocket(0, 10, InetAddress.getByName("127.0.0.1")).use { server ->
+                val closed = CompletableFuture<Boolean>()
+                thread(isDaemon = true) {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val input = socket.getInputStream()
+                        val buffer = ByteArray(8192)
+                        input.read(buffer) // the request
+                        if (headersSent) {
+                            val output = socket.getOutputStream()
+                            output.write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{".toByteArray())
+                            output.flush()
+                        }
+                        closed.complete(
+                            try {
+                                while (input.read(buffer) >= 0) {
+                                    // wait for the client to hang up
+                                }
+                                true
+                            } catch (_: SocketTimeoutException) {
+                                false
+                            } catch (_: IOException) {
+                                true // reset by the client
+                            },
+                        )
+                    }
+                }
+                val url = "http://127.0.0.1:${server.localPort}/"
+                assertFailsWith<TimeoutCancellationException> {
+                    runBlocking { withTimeout(500) { JdkIPWhoTransport().get(url, emptyMap()) } }
+                }
+                assertTrue(closed.get(10, TimeUnit.SECONDS), "still open, headers sent: $headersSent")
+            }
+        }
     }
 
     @Test

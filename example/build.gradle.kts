@@ -13,7 +13,6 @@ repositories {
 dependencies {
     implementation("com.lavrox:ipwho-ktor:0.1.0")
     implementation("io.ktor:ktor-server-netty:3.6.3")
-    implementation("io.ktor:ktor-server-forwarded-header:3.6.3")
     implementation("org.slf4j:slf4j-simple:2.0.20")
 }
 

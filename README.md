@@ -44,7 +44,7 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 
 fun Application.module() {
-    // Behind your own proxy, also install XForwardedHeaders: see "Behind a proxy".
+    // Behind your own proxy, set trustedProxies: see "Behind a proxy".
     install(IPWho) // sets call.ipwho
 
     routing {
@@ -120,7 +120,7 @@ routing {
 ```
 
 - A rule covers the routes declared inside the block where it is installed: nested routes, static content and WebSockets, however the URL is spelled. A refused WebSocket gets the refusal before the upgrade.
-- **Rules follow your route tree, not URL text.** A route declared somewhere else is not covered, even if its path starts the same way: for example `get("/shop/account")` inside an `authenticate` block that is outside `route("/shop")`.
+- **Rules follow your route tree, not URL text.** Declaring the same path again under the same parent reaches the same place in the tree, so `get("/shop/account")` next to `route("/shop")` is covered. The same path inside another block, such as `authenticate` or `host`, is a different place and is not covered: for example `get("/shop/account")` inside an `authenticate` block that is outside `route("/shop")`.
 - Rules on nested routes add up: the inner one does not replace the outer one.
 - Rules run before Ktor's authentication, so a refused visitor is not asked to sign in.
 - `install(CountryRules)` on the application, outside `routing`, also covers paths that match no route. Ktor then does not let you install it on a route as well.
@@ -147,9 +147,31 @@ Failures are logged as warnings. Set `onError` to send them elsewhere. Your key 
 
 ## Behind a proxy
 
-The plugin looks up `call.request.origin.remoteAddress`. With no proxy, that is the address of the connection, and forwarded headers are ignored.
+With no proxy there is nothing to set: the plugin looks up `call.request.origin.remoteAddress`, the address of the connection, and forwarded headers are ignored.
 
-Behind a proxy or load balancer, install Ktor's [`XForwardedHeaders`](https://ktor.io/docs/server-forward-headers.html) (`io.ktor:ktor-server-forwarded-header`) and **say which entry to take**:
+Behind a proxy or load balancer, say how many you control:
+
+```kotlin
+install(IPWho) { trustedProxies = 1 }
+```
+
+The visitor's address is then taken that many places from the right of `X-Forwarded-For`, counting every header line. So it works whether your proxy adds to the visitor's line or adds a line of its own, as HAProxy's `option forwardfor` does.
+
+Too low a number, and every visitor looks like your proxy: they all get no country, or the proxy's country, and no error says so. Too high, and a visitor can choose their own address and get past your rules.
+
+On a host that puts the address in its own header, set `getIp`, which is used instead:
+
+```kotlin
+install(IPWho) {
+    getIp { call -> call.request.headers["CF-Connecting-IP"] } // only if Cloudflare is in front
+}
+```
+
+### With Ktor's XForwardedHeaders
+
+With `trustedProxies` above 0 the plugin reads the header itself, so you can keep [`XForwardedHeaders`](https://ktor.io/docs/server-forward-headers.html) for the scheme and host.
+
+With `trustedProxies` at 0 the plugin uses the address `XForwardedHeaders` chose. Do that **only if your proxy sends a single `X-Forwarded-For` line**, and say which entry to take:
 
 ```kotlin
 install(XForwardedHeaders) { useLastProxy() }       // one proxy that you control
@@ -158,17 +180,7 @@ install(XForwardedHeaders) { skipLastProxies(1) }   // two: the number of proxie
 
 **Never install it without one of these.** By default Ktor takes the first entry, which the visitor can write, so they can choose their own address and get past your rules. The same is true of `ForwardedHeaders`, whose default is `useFirstValue()`.
 
-Too low a number, and every visitor looks like your proxy: they all get no country, or the proxy's country, and no error says so. Too high, and a visitor can choose their own address.
-
-`XForwardedHeaders` reads only the first `X-Forwarded-For` header line. Your proxy must add to that line or replace it, not add a second one. When there are several lines and the address is in the first but not the last, this plugin does not use it (`no_public_ip`) and warns once.
-
-On a host that puts the address in its own header, set `getIp`:
-
-```kotlin
-install(IPWho) {
-    getIp { call -> call.request.headers["CF-Connecting-IP"] } // only if Cloudflare is in front
-}
-```
+Ktor reads only the first header line. Behind a proxy that adds its own line, a visitor writes that first line: they can make their country unknown, which your rules let through by default. Use `trustedProxies` there.
 
 The guide to [a visitor's real IP address](https://www.ipwho.org/guides/get-visitor-ip-address) covers common hosts.
 
@@ -176,7 +188,7 @@ The guide to [a visitor's real IP address](https://www.ipwho.org/guides/get-visi
 
 Each new visitor address uses one lookup (IPv6 addresses in the same /64 share one). The answer is kept in memory for 24 hours, and requests that arrive together share one lookup. A restart empties the cache, and each process keeps its own. Bots have IP addresses too, so count their traffic when you choose a plan.
 
-Lookups run on threads of their own, not the event loop. At most 100 calls run at once; beyond that a new address gets `network_error` until one finishes.
+Lookups run on threads of their own, not the event loop. The default transport also gives up after 10 seconds connecting or 60 seconds waiting for a reply, whatever `timeout` says. At most 100 calls run at once; beyond that a new address gets `network_error` until one finishes.
 
 ## Options
 
@@ -193,7 +205,8 @@ install(IPWho) {
 | `timeout` | 1.5 seconds | Longest a request waits for a lookup. |
 | `cacheTtl` | 24 hours | How long an answer is kept. |
 | `maxEntries` | `10000` | Most addresses kept in memory. |
-| `getIp { call }` | `call.request.origin.remoteAddress` | Where the visitor's address comes from. |
+| `trustedProxies` | `0` | Proxies you control in front of the app. |
+| `getIp { call }` | none | Where the visitor's address comes from, instead of the connection and `trustedProxies`. |
 | `skip { call }` | none | Return true to make no lookup. Country rules then treat the country as unknown, so don't skip what you guard. |
 | `onError { error }` | a warning in the log | Has `error.code` and `error.status`. |
 | `transport` | `JdkIPWhoTransport()` | For tests or an outbound proxy: `JdkIPWhoTransport(yourHttpClient)`, which must not follow redirects. |
